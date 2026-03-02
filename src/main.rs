@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 // use rand::{RngExt, SeedableRng};
 //
-const KEY_SIZE: usize = 512;
+const KEY_SIZE: usize = 32;
 
 const NAMES: &[&str] = &["John", "George", "Mary", "Bob", "Hugo"];
 
@@ -63,6 +63,12 @@ enum DbType {
 struct InvertedIndexIndex {
     keyword: DbType,
     row_name: &'static str,
+}
+
+impl InvertedIndexIndex {
+    fn to_str(&self) -> &'static str {
+        self.keyword.to_str()
+    }
 }
 
 impl DbType {
@@ -111,7 +117,7 @@ fn main() {
 
     let mut num_tuples = 0;
     let mut num_rows = 0;
-    for (key, rows) in inverted_index {
+    for (key, rows) in inverted_index.clone() {
         print!("\n {:?}:", key);
         num_rows = num_rows + 1;
         for row in rows {
@@ -129,6 +135,8 @@ fn main() {
         "number of tuples: {}\nnumber of rows: {}",
         num_tuples, num_rows
     );
+
+    setup_db(inverted_index);
     // pretty print data set
     // for row in data {
     //     for item in row {
@@ -138,21 +146,50 @@ fn main() {
     // }
 }
 
-fn setup_db(inverted_index: HashMap<DbType, Vec<&Vec<DbType>>>) {
+fn setup_db(inverted_index: HashMap<InvertedIndexIndex, Vec<&Vec<DbType>>>) {
     // generate key with security parameter
+    println!("{}", 1);
     let mut root_key = &mut (vec![0u8; KEY_SIZE])[..];
     let rng = SystemRandom::new();
+    println!("{}", 2);
     rng.fill(&mut root_key).unwrap();
     SysRng.try_fill_bytes(&mut root_key).unwrap();
+
+    for (keyword, index) in inverted_index {
+        // generate a counter for the keyword
+        let mut counter = 0;
+        // generate two keys, one for storage, one for encryption
+
+        /*
+        Setup
+        (st_c, L_0) <- Setup(k,D)
+        1)  Initialize empty map T
+        2)  Parse k as (k1, k2)
+        3)  for each w in D do
+        4)    Set counter c <- 0
+        5)    for each id in D(w) do
+        6)      key <- H(F(k1,w),c)
+        7)      value <- RND.Enc(k2,w,id)
+        8)      Store (key, value) to T; c++
+        9)  Set L <- T
+        10) store k to st_c
+        return (st_c, L)
+                */
+    }
+
+    println!("{}", 3);
     // for each keyword in the inverted index:
     for (keyword, index) in inverted_index {
         // initialize K1 and K2
+        println!("{}", 4);
         let k1 = &mut (vec![0u8; KEY_SIZE])[..];
+        println!("{}", 4.5);
         prf_gen(
             root_key,
             format!("{}{}", keyword.to_str(), "1").as_bytes(),
             k1,
         );
+        println!("{}", 5);
 
         // setting its size to key length so that it can match the size
         let k2 = &mut (vec![0u8; KEY_SIZE])[..];
@@ -162,21 +199,31 @@ fn setup_db(inverted_index: HashMap<DbType, Vec<&Vec<DbType>>>) {
             k2,
         );
 
+        println!("{}", 6);
+
         // initialize counter
         let mut counter = 0;
         // id is just the tuple name
         for id in index {
+            println!("{}", 7);
             let l = &mut (vec![0u8; KEY_SIZE])[..];
             prf_gen(k1, &mut (vec![counter; KEY_SIZE])[..], l);
             // https://docs.rs/aes-gcm/latest/aes_gcm/
+            println!("{}", 8);
 
             // THIS IS A PLACEHOLDER:
             let key = Key::<Aes256Gcm>::from_slice(l);
+            println!("{}", 9);
 
             let cipher = Aes256Gcm::new(&key);
+            println!("{}", 10);
             let nonce = Aes256Gcm::generate_nonce(&mut OsRng); // 96-bits; unique per message
-            let ciphertext = cipher.encrypt(&nonce, b"plaintext message".as_ref())?;
-            let plaintext = cipher.decrypt(&nonce, ciphertext.as_ref())?;
+            println!("{}", 11);
+            let ciphertext = cipher.encrypt(&nonce, keyword.to_str().as_ref());
+            // let ciphertext = cipher.encrypt(&nonce, b"plaintext message".as_ref());
+            let plaintext = cipher.decrypt(&nonce, ciphertext.clone().unwrap().as_ref());
+            print!("encrypted: {:?}", ciphertext.unwrap());
+            print!("decrypted: {:?}", String::from_utf8(plaintext.unwrap()));
         }
     }
     // apply the PRF to a counter, and apply that to the keyword w
@@ -191,7 +238,7 @@ fn prf_gen(secret: &[u8], seed: &[u8], out: &mut [u8]) {
     // let out = &mut (vec![0u8; KEY_SIZE])[..];
     derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA512,
-        NonZeroU32::new(600_000).expect("Not zero? What happened"),
+        NonZeroU32::new(6_000).expect("Not zero? What happened"),
         seed,
         secret,
         out,
