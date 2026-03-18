@@ -3,7 +3,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
 };
 
-use rand::seq::IndexedRandom;
+// use rand::seq::IndexedRandom;
 use rand::{RngExt, distr::Alphanumeric};
 use ring::digest::{Context, SHA256};
 use ring::{
@@ -25,7 +25,7 @@ const DB_ROW_POINTER_LEN: usize = 32;
 
 fn main() {
     // TODO: Remove debug impl
-    let dummy_db = create_dummy_db(2);
+    let dummy_db = create_dummy_db(32767);
     // println!("dummy_db: {:?}\n", dummy_db);
     // println!("{:?}", dummy_db.clone());
     let (db_row_map, inverted_index) = create_inverted_index(dummy_db);
@@ -53,12 +53,7 @@ struct CryptDbRow {
     name: (Vec<u8>, [u8; 24]),
     age: (Vec<u8>, [u8; 24]),
     salary: (Vec<u8>, [u8; 24]),
-    // key: [u8; KEY_LEN],
 }
-// store in following format:
-// Enc(K2, K3)
-// Enc(K3, K4)
-// Enc(K4, K5)
 
 impl CryptDbRow {
     fn decrypt_vec(
@@ -75,48 +70,32 @@ impl CryptDbRow {
         out
     }
     fn decrypt(&self, key: [u8; KEY_LEN], keyword: DbKeyword) -> DbRow {
-        let new_key_raw = derive_key_keyword(&key, keyword.clone());
+        let new_key_raw = derive_key_keyword(&key, keyword);
         let mut new_key = [0u8; KEY_LEN];
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
         // println!("decrypting: {:?}", self);
-        println!("\n\nkey: {:?}, keyword: {:?}", key, keyword.clone());
-        println!("new key raw for decryption: {:?}", new_key_raw.as_slice());
 
-        let name_raw = decrypt(
-            new_key_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the length of the new key raw in decrypt"),
-            &self.name.0,
-            &self.name.1,
-        )
-        .expect("something went wrong with decrypting name");
+        let name_raw = decrypt(&key, &self.name.0, &self.name.1)
+            .expect("something went wrong with decrypting name");
         let name = String::from_utf8(name_raw).unwrap();
-        let age_raw = decrypt(
-            new_key_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the length of the new key raw in decrypt"),
-            &self.age.0,
-            &self.age.1,
-        )
-        .expect("something went wrong with decrypting age");
+        let age_raw = decrypt(&key, &self.age.0, &self.age.1)
+            .expect("something went wrong with decrypting age");
+        // println!(
+        //     "age as proper array: {:?}",
+        //     age_raw
+        //         .as_slice()
+        //         .try_into()
+        //         .expect("Something went wrong with the sizing of age")
+        // );
         let age = u8::from_le_bytes(
             age_raw
                 .as_slice()
                 .try_into()
                 .expect("Something went wrong with the sizing of age"),
         );
-        println!("formatted age: {:?}", age);
-        let salary_raw = decrypt(
-            new_key_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the length of the new key raw in decrypt"),
-            &self.salary.0,
-            &self.salary.1,
-        )
-        .expect("something went wrong with decrypting salary");
+        // println!("formatted age: {:?}", age);
+        let salary_raw = decrypt(&key, &self.salary.0, &self.salary.1)
+            .expect("something went wrong with decrypting salary");
         let salary = u32::from_le_bytes(
             salary_raw
                 .as_slice()
@@ -142,37 +121,21 @@ impl DbRow {
             salary: 0,
         }
     }
+    // Store in the following format:
+    // K2 -> K3
+    // K3 -> K4 (or 0)
+    // K4 -> Data
     fn encrypt(&self, key: [u8; KEY_LEN], keyword: DbKeyword) -> CryptDbRow {
         // create a new encryption key for this specific element
-        let new_key_raw = derive_key_keyword(&key, keyword.clone());
+        let new_key_raw = derive_key_keyword(&key, keyword);
         let mut new_key = [0u8; KEY_LEN];
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
-        println!("\n\nkey: {:?}, keyword: {:?}", key, keyword.clone());
-        println!("new key raw for encryption: {:?}", new_key_raw.as_slice());
 
-        let name = encrypt(
-            new_key_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the length of the new derived key"),
-            &self.name.clone().as_bytes(),
-        );
+        let name = encrypt(&key, &self.name.clone().as_bytes());
 
-        let age = encrypt(
-            new_key_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the length of the new derived key"),
-            &self.age.clone().to_le_bytes(),
-        );
+        let age = encrypt(&key, &self.age.clone().to_le_bytes());
 
-        let salary = encrypt(
-            new_key_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the length of the new derived key"),
-            &self.salary.clone().to_le_bytes(),
-        );
+        let salary = encrypt(&key, &self.salary.clone().to_le_bytes());
 
         CryptDbRow {
             // (Vec<u8>, [u8; 24])
@@ -391,7 +354,7 @@ fn create_dummy_db(db_size: usize) -> Vec<DbRow> {
     let mut new_db: Vec<DbRow> = vec![];
     // let rng = SystemRandom::new();
     let mut rng = rand::rng();
-    for _ in 1..db_size {
+    for _ in 0..db_size {
         let mut new_entry = DbRow::new();
         // new_entry.name = NAMES.choose(&mut rand::rng()).unwrap().to_string();
         new_entry.name = "Bob".to_string();
