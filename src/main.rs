@@ -24,41 +24,28 @@ const KEY_LEN: usize = 32;
 const DB_ROW_POINTER_LEN: usize = 32;
 
 fn main() {
-    // let master1 = generate_master_key();
-    // let master2 = generate_master_key();
-
-    // let key = derive_key(&master1, 42, "example_keyword");
-    // let key1 = derive_key(&master1, 42, "example_keyword");
-    // let key2 = derive_key(&master1, 42, "example_keywors");
-    // let key3 = derive_key(&master1, 43, "example_keyword");
-
-    // println!("{:?}", key);
-    // println!("{:?}", key1);
-    // println!("{:?}", key2);
-    // println!("{:?}", key3);
     // TODO: Remove debug impl
-    let dummy_db = create_dummy_db(1024);
+    let dummy_db = create_dummy_db(2);
+    // println!("dummy_db: {:?}\n", dummy_db);
     // println!("{:?}", dummy_db.clone());
     let (db_row_map, inverted_index) = create_inverted_index(dummy_db);
+    // println!("inverted_index: {:?}\n", inverted_index.clone());
+    // println!("db_row_map: {:?}\n", db_row_map.clone());
     let (master_key, encrypted_database) = setup_db(db_row_map, inverted_index);
-    let keyword = "name_Bob";
-    let search_token = master_key.derive_token(keyword);
+    // println!("encrypted_database: {:?}\n", encrypted_database);
+    // IF THIS DOESN'T WORK, CHECK THE CAPITALIZATION OF THE QUERY
+    let keyword = DbKeyword::new("name", "Bob");
+    let search_token = master_key.derive_token(keyword.clone());
+    println!("search_token: {:?}\n", search_token.clone());
     let encrypted_query_response = encrypted_database.query_for_pointers(search_token);
     let query_response = CryptDbRow::decrypt_vec(
-        encrypted_query_response,
+        encrypted_query_response.clone(),
         master_key.data_encryption_key,
         keyword,
     );
 
-    println!("{:?}", query_response);
+    println!("{:?}", query_response.len());
     // println!("{:?}", encrypted_database);
-}
-
-#[derive(Debug, Clone)]
-struct DbRow {
-    name: String,
-    age: u8,
-    salary: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -66,40 +53,54 @@ struct CryptDbRow {
     name: (Vec<u8>, [u8; 24]),
     age: (Vec<u8>, [u8; 24]),
     salary: (Vec<u8>, [u8; 24]),
+    // key: [u8; KEY_LEN],
 }
+// store in following format:
+// Enc(K2, K3)
+// Enc(K3, K4)
+// Enc(K4, K5)
 
 impl CryptDbRow {
     fn decrypt_vec(
         encrypted_vec: Vec<&CryptDbRow>,
         key: [u8; KEY_LEN],
-        keyword: &str,
+        keyword: DbKeyword,
     ) -> Vec<DbRow> {
         // decrypt the whole vec
         let mut out = Vec::new();
         for row in encrypted_vec {
             // decrypt the row
-            out.push(row.clone().decrypt(key, keyword));
+            out.push(row.clone().decrypt(key, keyword.clone()));
         }
         out
     }
-    fn decrypt(&self, key: [u8; KEY_LEN], keyword: &str) -> DbRow {
-        let new_key_raw = derive_key_keyword(&key, keyword);
+    fn decrypt(&self, key: [u8; KEY_LEN], keyword: DbKeyword) -> DbRow {
+        let new_key_raw = derive_key_keyword(&key, keyword.clone());
         let mut new_key = [0u8; KEY_LEN];
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
-        println!("decrypting: {:?}", self);
+        // println!("decrypting: {:?}", self);
+        println!("\n\nkey: {:?}, keyword: {:?}", key, keyword.clone());
+        println!("new key raw for decryption: {:?}", new_key_raw.as_slice());
 
-        let name_raw = decrypt(&key, &self.name.0, &self.name.1)
-            .expect("something went wrong with decrypting name");
+        let name_raw = decrypt(
+            new_key_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the length of the new key raw in decrypt"),
+            &self.name.0,
+            &self.name.1,
+        )
+        .expect("something went wrong with decrypting name");
         let name = String::from_utf8(name_raw).unwrap();
-        let age_raw = decrypt(&key, &self.age.0, &self.age.1)
-            .expect("something went wrong with decrypting age");
-        // println!(
-        //     "age as proper array: {:?}",
-        //     age_raw
-        //         .as_slice()
-        //         .try_into()
-        //         .expect("Something went wrong with the sizing of age")
-        // );
+        let age_raw = decrypt(
+            new_key_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the length of the new key raw in decrypt"),
+            &self.age.0,
+            &self.age.1,
+        )
+        .expect("something went wrong with decrypting age");
         let age = u8::from_le_bytes(
             age_raw
                 .as_slice()
@@ -107,8 +108,15 @@ impl CryptDbRow {
                 .expect("Something went wrong with the sizing of age"),
         );
         println!("formatted age: {:?}", age);
-        let salary_raw = decrypt(&key, &self.salary.0, &self.salary.1)
-            .expect("something went wrong with decrypting salary");
+        let salary_raw = decrypt(
+            new_key_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the length of the new key raw in decrypt"),
+            &self.salary.0,
+            &self.salary.1,
+        )
+        .expect("something went wrong with decrypting salary");
         let salary = u32::from_le_bytes(
             salary_raw
                 .as_slice()
@@ -119,6 +127,13 @@ impl CryptDbRow {
     }
 }
 
+#[derive(Debug, Clone)]
+struct DbRow {
+    name: String,
+    age: u8,
+    salary: u32,
+}
+
 impl DbRow {
     fn new() -> DbRow {
         DbRow {
@@ -127,17 +142,37 @@ impl DbRow {
             salary: 0,
         }
     }
-    fn encrypt(&self, key: [u8; KEY_LEN], keyword: &str) -> CryptDbRow {
+    fn encrypt(&self, key: [u8; KEY_LEN], keyword: DbKeyword) -> CryptDbRow {
         // create a new encryption key for this specific element
-        let new_key_raw = derive_key_keyword(&key, keyword);
+        let new_key_raw = derive_key_keyword(&key, keyword.clone());
         let mut new_key = [0u8; KEY_LEN];
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
+        println!("\n\nkey: {:?}, keyword: {:?}", key, keyword.clone());
+        println!("new key raw for encryption: {:?}", new_key_raw.as_slice());
 
-        let name = encrypt(&key, &self.name.clone().as_bytes());
+        let name = encrypt(
+            new_key_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the length of the new derived key"),
+            &self.name.clone().as_bytes(),
+        );
 
-        let age = encrypt(&key, &self.age.clone().to_le_bytes());
+        let age = encrypt(
+            new_key_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the length of the new derived key"),
+            &self.age.clone().to_le_bytes(),
+        );
 
-        let salary = encrypt(&key, &self.salary.clone().to_le_bytes());
+        let salary = encrypt(
+            new_key_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the length of the new derived key"),
+            &self.salary.clone().to_le_bytes(),
+        );
 
         CryptDbRow {
             // (Vec<u8>, [u8; 24])
@@ -148,15 +183,23 @@ impl DbRow {
     }
 }
 
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
 struct DbKeyword {
     keyword: String,
+    col: String,
+    joined: String,
 }
 
 impl DbKeyword {
-    fn new() -> DbKeyword {
+    fn new(col: &str, keyword: &str) -> DbKeyword {
         DbKeyword {
-            keyword: "".to_string(),
+            keyword: keyword.to_string(),
+            col: col.to_string(),
+            joined: (col.to_string() + "_" + keyword),
         }
+    }
+    fn get_joined(self) -> String {
+        self.joined
     }
 }
 
@@ -192,6 +235,7 @@ impl DbRowPointer {
 }
 
 // #[derive(Clone)]
+#[derive(Debug)]
 struct MasterKey {
     storage_key: [u8; KEY_LEN],
     data_encryption_key: [u8; KEY_LEN],
@@ -205,16 +249,34 @@ impl MasterKey {
             data_encryption_key,
         }
     }
-    fn derive_token(&self, keyword: &str) -> [u8; KEY_LEN] {
+    fn derive_token(&self, keyword: DbKeyword) -> [u8; KEY_LEN] {
+        // if keyword.col.clone() == "name" {
+        //     println!("self: {:?}\nkeyword: {:?}", self, keyword);
+        // }
         let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"my-salt");
+        // println!("salt: {:?}", salt);
 
         let prk = salt.extract(&self.storage_key);
+        // println!("prk: {:?}", prk);
 
-        let binding = [keyword.as_bytes()];
+        let joined = keyword.clone().get_joined();
+        // if keyword.col.clone() == "name" {
+        //     println!("joined: {:?}", joined);
+        // }
+        let binding = [joined.as_bytes()];
+        // if keyword.col.clone() == "name" {
+        //     println!("binding: {:?}", binding);
+        // }
         let okm = prk.expand(&binding, hkdf::HKDF_SHA256).unwrap();
+        // if keyword.col.clone() == "name" {
+        //     println!("okm: {:?}", okm);
+        // }
 
         let mut derived = [0u8; KEY_LEN];
         okm.fill(&mut derived).unwrap();
+        // if keyword.col.clone() == "name" {
+        //     println!("derived: {:?}", derived);
+        // }
 
         derived
     }
@@ -242,13 +304,14 @@ impl EncryptedDatabase {
     fn add_inverted_index(
         &mut self,
         master_key: &MasterKey,
-        inverted_index: HashMap<String, Vec<DbRowPointer>>,
+        inverted_index: HashMap<DbKeyword, Vec<DbRowPointer>>,
         row_map: HashMap<DbRowPointer, DbRow>,
     ) {
         // for each keyword in D:
         for (keyword, db_rows) in inverted_index {
             // let token = derive_token(&master_key.storage_key, keyword.as_str());
-            let token = master_key.derive_token(keyword.as_str());
+            let token = master_key.derive_token(keyword.clone());
+            // println!("derived token from encrypted db: {:?}\n", token);
             // println!("{}", keyword);
 
             // set counter to 0
@@ -261,7 +324,7 @@ impl EncryptedDatabase {
                 let crypt_row = row_map
                     .get(&row_pointer)
                     .unwrap()
-                    .encrypt(master_key.data_encryption_key, &keyword);
+                    .encrypt(master_key.data_encryption_key, keyword.clone());
                 // let value = encrypt(
                 //     &master_key.data_encryption_key,
                 //     [
@@ -300,12 +363,14 @@ impl EncryptedDatabase {
                             out.push(db_row);
                         }
                         None => {
+                            // println!("breaking in innermost loop, counter: {}", counter);
                             break 'counter_loop;
                         }
                     }
                     // out.push(x);
                 }
                 None => {
+                    // println!("breaking in outer loop, counter: {}", counter);
                     break 'counter_loop;
                 } // break
             }
@@ -328,7 +393,8 @@ fn create_dummy_db(db_size: usize) -> Vec<DbRow> {
     let mut rng = rand::rng();
     for _ in 1..db_size {
         let mut new_entry = DbRow::new();
-        new_entry.name = NAMES.choose(&mut rand::rng()).unwrap().to_string();
+        // new_entry.name = NAMES.choose(&mut rand::rng()).unwrap().to_string();
+        new_entry.name = "Bob".to_string();
         new_entry.age = rng.random_range(MIN_AGE..MAX_AGE);
         new_entry.salary = rng.random_range(MIN_SALARY..MAX_SALARY);
         new_db.push(new_entry)
@@ -340,18 +406,23 @@ fn create_inverted_index(
     db: Vec<DbRow>,
 ) -> (
     HashMap<DbRowPointer, DbRow>,
-    HashMap<String, Vec<DbRowPointer>>,
+    HashMap<DbKeyword, Vec<DbRowPointer>>,
 ) {
-    let mut new_index: HashMap<String, Vec<DbRowPointer>> = HashMap::new();
+    let mut new_index: HashMap<DbKeyword, Vec<DbRowPointer>> = HashMap::new();
     let mut keyword_lookup = HashMap::new();
     for row in db {
         // generate a new row pointer
         let new_row_pointer = DbRowPointer::new();
         let keys = vec![
-            ("name_".to_string() + &row.name),
-            ("age_".to_string() + row.age.to_string().as_str()),
-            ("salary_".to_string() + row.salary.to_string().as_str()),
+            DbKeyword::new("name", &row.name),
+            DbKeyword::new("age", &row.age.to_string()),
+            DbKeyword::new("salary", &row.salary.to_string()),
         ];
+        // let keys = vec![
+        //     ("name_".to_string() + &row.name),
+        //     ("age_".to_string() + row.age.to_string().as_str()),
+        //     ("salary_".to_string() + row.salary.to_string().as_str()),
+        // ];
         for key in keys {
             // check if it's in the hash map, if not, insert, otherwise, make it so
             if new_index.contains_key(&key) {
@@ -372,7 +443,7 @@ fn create_inverted_index(
 
 fn setup_db(
     db_row_map: HashMap<DbRowPointer, DbRow>,
-    inverted_index: HashMap<String, Vec<DbRowPointer>>,
+    inverted_index: HashMap<DbKeyword, Vec<DbRowPointer>>,
 ) -> (MasterKey, EncryptedDatabase) {
     let mut encrypted_database = EncryptedDatabase::new();
     let master_key = MasterKey::new();
@@ -405,7 +476,7 @@ fn derive_key_counter(token: &[u8], counter: usize) -> Vec<u8> {
     context.finish().as_ref().to_vec()
 }
 
-fn derive_key_keyword(token: &[u8], keyword: &str) -> Vec<u8> {
+fn derive_key_keyword(token: &[u8], keyword: DbKeyword) -> Vec<u8> {
     // Create a new SHA-256 context
     let mut context = Context::new(&SHA256);
 
@@ -413,7 +484,7 @@ fn derive_key_keyword(token: &[u8], keyword: &str) -> Vec<u8> {
     context.update(token);
 
     // Feed the string as bytes
-    context.update(keyword.as_bytes());
+    context.update(keyword.get_joined().as_bytes());
 
     // Finalize the hash
     context.finish().as_ref().to_vec()
