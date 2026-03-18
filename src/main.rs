@@ -1,60 +1,460 @@
-const KEY_SIZE: i32 = 512;
-const DB_SIZE: usize= 128;
+use chacha20poly1305::{
+    Key, XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit},
+};
 
-const NAMES:[&str; 5] = ["alice","bob","charlie","dave","eve"];
+use rand::seq::IndexedRandom;
+use rand::{RngExt, distr::Alphanumeric};
+use ring::digest::{Context, SHA256};
+use ring::{
+    hkdf,
+    rand::{SecureRandom, SystemRandom},
+};
 use std::collections::HashMap;
-use rand::prelude::IndexedRandom;
 
-struct DbEntryType {
-    name: String,
-    salary: u32,
-    age: u8,
-    distro: String,
-    
-}
+const NAMES: &[&str] = &["John", "George", "Mary", "Bob", "Hugo"];
 
-impl DbEntryType {
-	fn new() -> DbEntryType {
-	DbEntryType {
-		name: "".to_string(),
-		age: 0,
-		distro: "".to_string(),
-		salary: 0,
-	}
-    }
-}
+const MIN_AGE: u8 = 20;
+const MAX_AGE: u8 = 70;
+
+const MIN_SALARY: u32 = 20_000;
+const MAX_SALARY: u32 = 60_000;
+
+const KEY_LEN: usize = 32;
+const DB_ROW_POINTER_LEN: usize = 32;
+
 fn main() {
-    // generate data
-    let data = generate_data(DB_SIZE);
-    // create inverted index, and data lookup
-    // create db
-    // query db
+    // let master1 = generate_master_key();
+    // let master2 = generate_master_key();
+
+    // let key = derive_key(&master1, 42, "example_keyword");
+    // let key1 = derive_key(&master1, 42, "example_keyword");
+    // let key2 = derive_key(&master1, 42, "example_keywors");
+    // let key3 = derive_key(&master1, 43, "example_keyword");
+
+    // println!("{:?}", key);
+    // println!("{:?}", key1);
+    // println!("{:?}", key2);
+    // println!("{:?}", key3);
+    // TODO: Remove debug impl
+    let dummy_db = create_dummy_db(1024);
+    // println!("{:?}", dummy_db.clone());
+    let (db_row_map, inverted_index) = create_inverted_index(dummy_db);
+    let (master_key, encrypted_database) = setup_db(db_row_map, inverted_index);
+    let keyword = "name_Bob";
+    let search_token = master_key.derive_token(keyword);
+    let encrypted_query_response = encrypted_database.query_for_pointers(search_token);
+    let query_response = CryptDbRow::decrypt_vec(
+        encrypted_query_response,
+        master_key.data_encryption_key,
+        keyword,
+    );
+
+    println!("{:?}", query_response);
+    // println!("{:?}", encrypted_database);
 }
 
-fn generate_data(data_size: usize) -> HashMap<String, Vec<DbEntryType>> {
-	let mut rng = rand::rng();
-    let mut db = HashMap::new();
-    for i in 1..DB_SIZE {
-        let mut newTuple = DbEntryType::new();
-	newTuple.age = *(20..80).collect::<Vec<u8>>().choose(&mut rng).unwrap();
-	newTuple.name = NAMES.choose(&mut rng).unwrap().to_string();
+#[derive(Debug, Clone)]
+struct DbRow {
+    name: String,
+    age: u8,
+    salary: u32,
+}
+
+#[derive(Debug, Clone)]
+struct CryptDbRow {
+    name: (Vec<u8>, [u8; 24]),
+    age: (Vec<u8>, [u8; 24]),
+    salary: (Vec<u8>, [u8; 24]),
+}
+
+impl CryptDbRow {
+    fn decrypt_vec(
+        encrypted_vec: Vec<&CryptDbRow>,
+        key: [u8; KEY_LEN],
+        keyword: &str,
+    ) -> Vec<DbRow> {
+        // decrypt the whole vec
+        let mut out = Vec::new();
+        for row in encrypted_vec {
+            // decrypt the row
+            out.push(row.clone().decrypt(key, keyword));
+        }
+        out
+    }
+    fn decrypt(&self, key: [u8; KEY_LEN], keyword: &str) -> DbRow {
+        let new_key_raw = derive_key_keyword(&key, keyword);
+        let mut new_key = [0u8; KEY_LEN];
+        new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
+        println!("decrypting: {:?}", self);
+
+        let name_raw = decrypt(&key, &self.name.0, &self.name.1)
+            .expect("something went wrong with decrypting name");
+        let name = String::from_utf8(name_raw).unwrap();
+        let age_raw = decrypt(&key, &self.age.0, &self.age.1)
+            .expect("something went wrong with decrypting age");
+        // println!(
+        //     "age as proper array: {:?}",
+        //     age_raw
+        //         .as_slice()
+        //         .try_into()
+        //         .expect("Something went wrong with the sizing of age")
+        // );
+        let age = u8::from_le_bytes(
+            age_raw
+                .as_slice()
+                .try_into()
+                .expect("Something went wrong with the sizing of age"),
+        );
+        println!("formatted age: {:?}", age);
+        let salary_raw = decrypt(&key, &self.salary.0, &self.salary.1)
+            .expect("something went wrong with decrypting salary");
+        let salary = u32::from_le_bytes(
+            salary_raw
+                .as_slice()
+                .try_into()
+                .expect("something went wrong with the sizing of salary"),
+        );
+        DbRow { name, age, salary }
+    }
+}
+
+impl DbRow {
+    fn new() -> DbRow {
+        DbRow {
+            name: "".to_string(),
+            age: 0,
+            salary: 0,
+        }
+    }
+    fn encrypt(&self, key: [u8; KEY_LEN], keyword: &str) -> CryptDbRow {
+        // create a new encryption key for this specific element
+        let new_key_raw = derive_key_keyword(&key, keyword);
+        let mut new_key = [0u8; KEY_LEN];
+        new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
+
+        let name = encrypt(&key, &self.name.clone().as_bytes());
+
+        let age = encrypt(&key, &self.age.clone().to_le_bytes());
+
+        let salary = encrypt(&key, &self.salary.clone().to_le_bytes());
+
+        CryptDbRow {
+            // (Vec<u8>, [u8; 24])
+            name,
+            age,
+            salary,
+        }
+    }
+}
+
+struct DbKeyword {
+    keyword: String,
+}
+
+impl DbKeyword {
+    fn new() -> DbKeyword {
+        DbKeyword {
+            keyword: "".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+struct DbRowPointer {
+    // this is essentially a UUID for each db row. It is random,
+    // and changes if you re-encrypt
+    id: String,
+}
+
+impl DbRowPointer {
+    fn new() -> DbRowPointer {
+        // add a new RANDOM row pointer
+        let mut rng = rand::rng();
+        DbRowPointer {
+            id: (0..DB_ROW_POINTER_LEN)
+                .map(|_| rng.sample(Alphanumeric) as char)
+                .collect(),
+        }
+    }
+    // fn new_blank() -> DbRowPointer {
+    //     DbRowPointer { id: String::new() }
+    // }
+    // fn new_specific(id: String) -> DbRowPointer {
+    //     DbRowPointer { id }
+    // }
+    // fn update(&mut self, new_id: String) {
+    //     self.id = new_id;
+    // }
+    // fn as_string(self) -> String {
+    //     self.id
+    // }
+}
+
+// #[derive(Clone)]
+struct MasterKey {
+    storage_key: [u8; KEY_LEN],
+    data_encryption_key: [u8; KEY_LEN],
+}
+impl MasterKey {
+    fn new() -> MasterKey {
+        let storage_key = generate_random_key();
+        let data_encryption_key = generate_random_key();
+        MasterKey {
+            storage_key,
+            data_encryption_key,
+        }
+    }
+    fn derive_token(&self, keyword: &str) -> [u8; KEY_LEN] {
+        let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"my-salt");
+
+        let prk = salt.extract(&self.storage_key);
+
+        let binding = [keyword.as_bytes()];
+        let okm = prk.expand(&binding, hkdf::HKDF_SHA256).unwrap();
+
+        let mut derived = [0u8; KEY_LEN];
+        okm.fill(&mut derived).unwrap();
+
+        derived
+    }
+}
+
+#[derive(Debug)]
+struct EncryptedDatabase {
+    // data is a vec of the encrypted key from token, and encrypted db row pointers
+    // data: HashMap<Vec<u8>, (Vec<u8>, [u8; 24])>, // (([u8;32], [u8;32]), HashMap<Vec<u8>, (Vec<u8>, [u8;24])>)
+    data: HashMap<Vec<u8>, DbRowPointer>,
+    row_map: HashMap<DbRowPointer, CryptDbRow>,
+}
+
+impl EncryptedDatabase {
+    fn new() -> EncryptedDatabase {
+        // let mut encrypted_database = EncryptedDatabase::new();
+        let data = HashMap::new();
+        let row_map = HashMap::new();
+        // self.storage_key = storage_key;
+        // self.data_encryption_key = data_encryption_key;
+        // self.data = data;
+        EncryptedDatabase { data, row_map }
     }
 
-    db
+    fn add_inverted_index(
+        &mut self,
+        master_key: &MasterKey,
+        inverted_index: HashMap<String, Vec<DbRowPointer>>,
+        row_map: HashMap<DbRowPointer, DbRow>,
+    ) {
+        // for each keyword in D:
+        for (keyword, db_rows) in inverted_index {
+            // let token = derive_token(&master_key.storage_key, keyword.as_str());
+            let token = master_key.derive_token(keyword.as_str());
+            // println!("{}", keyword);
+
+            // set counter to 0
+            // pregenerate PRF(k1,w)
+            let mut counter = 0;
+            for row_pointer in db_rows {
+                // for each id of the same keyword
+                // generate a value = RND.Enc(k2,w,id)
+
+                let crypt_row = row_map
+                    .get(&row_pointer)
+                    .unwrap()
+                    .encrypt(master_key.data_encryption_key, &keyword);
+                // let value = encrypt(
+                //     &master_key.data_encryption_key,
+                //     [
+                //         row_pointer.clone().as_string().as_bytes(),
+                //         keyword.as_bytes(),
+                //     ]
+                //     .concat()
+                //     .as_slice(),
+                // );
+                // generate a key = Hash(PRF(K1,w),c)
+                let key = derive_key_counter(&token, counter);
+
+                // (Vec<u8>, [u8; 24])
+                // store (key,value) to T; c++
+                self.data.insert(key, row_pointer.clone());
+                self.row_map.insert(row_pointer, crypt_row);
+                counter = counter + 1;
+            }
+        }
+    }
+    fn query_for_pointers(&self, token: [u8; KEY_LEN]) -> Vec<&CryptDbRow> {
+        let mut out = Vec::new();
+        let mut counter = 0;
+        'counter_loop: loop {
+            // TODO: make this detect when there are no more elements in the db entry
+
+            let key = derive_key_counter(&token, counter);
+            // println!("{:?}\n{:?}", key, self.data.get(&key));
+            match self.data.get(&key) {
+                Some(x) => {
+                    // add it to the output
+                    // get from row pointer expects a row pointer
+                    //
+                    match self.row_map.get(x) {
+                        Some(db_row) => {
+                            out.push(db_row);
+                        }
+                        None => {
+                            break 'counter_loop;
+                        }
+                    }
+                    // out.push(x);
+                }
+                None => {
+                    break 'counter_loop;
+                } // break
+            }
+            counter = counter + 1;
+            // out.push(self.data.get(&key));
+        }
+        out
+        // TODO:
+        // find output thing
+    }
+    // fn get_from_row_pointer(&self, row_pointer: DbRowPointer) -> DbRow {
+    //     // This should always be able to find it
+    //     self.row_map.get(&row_pointer).unwrap().clone()
+    // }
 }
 
-fn setup_db(index: HashMap<String, Vec<DbEntryType>>) -> HashMap<String, String> {
-	// Basic steps to setup
-	// generate counter
-	// generate a storage key
-	// generate an encryption key
+fn create_dummy_db(db_size: usize) -> Vec<DbRow> {
+    let mut new_db: Vec<DbRow> = vec![];
+    // let rng = SystemRandom::new();
+    let mut rng = rand::rng();
+    for _ in 1..db_size {
+        let mut new_entry = DbRow::new();
+        new_entry.name = NAMES.choose(&mut rand::rng()).unwrap().to_string();
+        new_entry.age = rng.random_range(MIN_AGE..MAX_AGE);
+        new_entry.salary = rng.random_range(MIN_SALARY..MAX_SALARY);
+        new_db.push(new_entry)
+    }
+    new_db
+}
 
-	// for each keyword in D:
-		// set counter to 0
-		// pregenerate PRF(k1,w)
-		// for each id of the same keyword
-		// generate a key = Hash(PRF(K1,w),c)
-		// generate a value = RND.Enc(k2,w,id)
-		// store (key,value) to T; c++
-	// return ((k1,k2), T)
+fn create_inverted_index(
+    db: Vec<DbRow>,
+) -> (
+    HashMap<DbRowPointer, DbRow>,
+    HashMap<String, Vec<DbRowPointer>>,
+) {
+    let mut new_index: HashMap<String, Vec<DbRowPointer>> = HashMap::new();
+    let mut keyword_lookup = HashMap::new();
+    for row in db {
+        // generate a new row pointer
+        let new_row_pointer = DbRowPointer::new();
+        let keys = vec![
+            ("name_".to_string() + &row.name),
+            ("age_".to_string() + row.age.to_string().as_str()),
+            ("salary_".to_string() + row.salary.to_string().as_str()),
+        ];
+        for key in keys {
+            // check if it's in the hash map, if not, insert, otherwise, make it so
+            if new_index.contains_key(&key) {
+                new_index
+                    .get_mut(&key)
+                    .unwrap()
+                    .push(new_row_pointer.clone());
+            } else {
+                // we are cloning it, because this db is static, at least for now
+                new_index.insert(key, vec![new_row_pointer.clone()]);
+            }
+        }
+        keyword_lookup.insert(new_row_pointer, row);
+    }
+    print!("");
+    (keyword_lookup, new_index)
+}
 
+fn setup_db(
+    db_row_map: HashMap<DbRowPointer, DbRow>,
+    inverted_index: HashMap<String, Vec<DbRowPointer>>,
+) -> (MasterKey, EncryptedDatabase) {
+    let mut encrypted_database = EncryptedDatabase::new();
+    let master_key = MasterKey::new();
+
+    encrypted_database.add_inverted_index(&master_key, inverted_index, db_row_map);
+
+    (master_key, encrypted_database)
+
+    // return ((k1,k2), T)
+}
+
+fn generate_random_key() -> [u8; KEY_LEN] {
+    let rng = SystemRandom::new();
+    let mut key = [0u8; KEY_LEN];
+    rng.fill(&mut key).unwrap();
+    key
+}
+
+fn derive_key_counter(token: &[u8], counter: usize) -> Vec<u8> {
+    // Create a new SHA-256 context
+    let mut context = Context::new(&SHA256);
+
+    // Feed the byte slice
+    context.update(token);
+
+    // Feed the string as bytes
+    context.update(&counter.to_le_bytes());
+
+    // Finalize the hash
+    context.finish().as_ref().to_vec()
+}
+
+fn derive_key_keyword(token: &[u8], keyword: &str) -> Vec<u8> {
+    // Create a new SHA-256 context
+    let mut context = Context::new(&SHA256);
+
+    // Feed the byte slice
+    context.update(token);
+
+    // Feed the string as bytes
+    context.update(keyword.as_bytes());
+
+    // Finalize the hash
+    context.finish().as_ref().to_vec()
+}
+
+// fn derive_key_old(master: &[u8], index: u64, keyword: &str) -> [u8; KEY_LEN] {
+//     let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"my-salt");
+
+//     let prk = salt.extract(master);
+
+//     let index_bytes = index.to_le_bytes();
+
+//     let binding = [&index_bytes, keyword.as_bytes()];
+//     let okm = prk.expand(&binding, hkdf::HKDF_SHA256).unwrap();
+
+//     let mut derived = [0u8; KEY_LEN];
+//     okm.fill(&mut derived).unwrap();
+
+//     derived
+// }
+
+fn encrypt(key: &[u8; KEY_LEN], plaintext: &[u8]) -> (Vec<u8>, [u8; 24]) {
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(key));
+
+    let rng = SystemRandom::new();
+    let mut nonce = [0u8; 24];
+    rng.fill(&mut nonce).unwrap();
+
+    let ciphertext = cipher
+        .encrypt(XNonce::from_slice(&nonce), plaintext)
+        .unwrap();
+
+    (ciphertext, nonce)
+}
+
+fn decrypt(
+    key: &[u8; KEY_LEN],
+    ciphertext: &[u8],
+    nonce: &[u8; 24],
+) -> Result<Vec<u8>, chacha20poly1305::Error> {
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(key));
+
+    cipher.decrypt(XNonce::from_slice(nonce), ciphertext)
+}
