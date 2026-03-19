@@ -4,9 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-aes-gcm = "0.10.3"
-crypto = "0.5.1"
-getrandom = "0.4.1"
+ring = "0.17"
+chacha20poly1305 = "0.10"
 rand = "0.10.0"
-ring = "0.17.14"
-sha2 = "0.10.9"
+# rand = { version = "0.10.0", features = ["os_rng"] }
+# rand_core = "0.10.0"
+# hkdf = "0.12"
+# sha2 = "0.10"
+# zeroize = "1"
+
+# [dependencies]
+# aes-gcm = "0.10.3"
+# crypto = "0.5.1"
+# getrandom = "0.4.1"
+# rand = "0.10.0"
+# ring = "0.17.14"
+# sha2 = "0.10.9"
