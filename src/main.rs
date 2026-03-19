@@ -2,6 +2,7 @@ use chacha20poly1305::{
     Key, XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit},
 };
+use rand::seq::IndexedRandom;
 
 // use rand::seq::IndexedRandom;
 use rand::{RngExt, distr::Alphanumeric};
@@ -25,7 +26,7 @@ const DB_ROW_POINTER_LEN: usize = 32;
 
 fn main() {
     // TODO: Remove debug impl
-    let dummy_db = create_dummy_db(32767);
+    let dummy_db = create_dummy_db(1);
     // println!("dummy_db: {:?}\n", dummy_db);
     // println!("{:?}", dummy_db.clone());
     let (db_row_map, inverted_index) = create_inverted_index(dummy_db);
@@ -34,25 +35,42 @@ fn main() {
     let (master_key, encrypted_database) = setup_db(db_row_map, inverted_index);
     // println!("encrypted_database: {:?}\n", encrypted_database);
     // IF THIS DOESN'T WORK, CHECK THE CAPITALIZATION OF THE QUERY
-    let keyword = DbKeyword::new("name", "Bob");
-    let search_token = master_key.derive_token(keyword.clone());
-    println!("search_token: {:?}\n", search_token.clone());
-    let encrypted_query_response = encrypted_database.query_for_pointers(search_token);
-    let query_response = CryptDbRow::decrypt_vec(
-        encrypted_query_response.clone(),
-        master_key.data_encryption_key,
-        keyword,
-    );
+    // for name in NAMES {
+    let mut databases = vec![encrypted_database.clone()];
+    for i in 1..5 {
+        let name = "Bob";
+        let keyword = DbKeyword::new("name", name);
+        let search_token = master_key.derive_token(keyword.clone());
+        println!("search_token: {:?}\n", search_token.clone());
+        let encrypted_query_response = encrypted_database.query_for_pointers(search_token);
+        let query_response = CryptDbRow::decrypt_vec(
+            encrypted_query_response.clone(),
+            master_key.data_encryption_key,
+            keyword,
+        );
+        // encrypted_database.update(DbRow::update_db(query_response));
 
-    println!("{:?}", query_response.len());
+        println!("{:?}\n===", query_response);
+        // println!("{:?}\n===", encrypted_database);
+        databases.push(encrypted_database.clone());
+        println!(
+            "equal: data: {}\trow_map: {}",
+            databases[i].data == databases[i - 1].data,
+            databases[i].row_map == databases[i - 1].row_map
+        );
+    }
+    println!("databases:\n\n{:?}", databases);
+
     // println!("{:?}", encrypted_database);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct CryptDbRow {
     name: (Vec<u8>, [u8; 24]),
     age: (Vec<u8>, [u8; 24]),
     salary: (Vec<u8>, [u8; 24]),
+    k4: (Vec<u8>, [u8; 24]),
+    k3: (Vec<u8>, [u8; 24]),
 }
 
 impl CryptDbRow {
@@ -75,18 +93,22 @@ impl CryptDbRow {
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
         // println!("decrypting: {:?}", self);
 
-        let name_raw = decrypt(&key, &self.name.0, &self.name.1)
+        let k3: [u8; KEY_LEN] = decrypt(&key, &self.k3.0, &self.k3.1)
+            .expect("something went wrong with decrypting name")
+            .try_into()
+            .expect("something went wrong converting k3 to an array");
+        let k4: [u8; KEY_LEN] = decrypt(&k3, &self.k4.0, &self.k4.1)
+            .expect("something went wrong with decrypting name")
+            .try_into()
+            .expect("something went wrong converting k4 to an array");
+        // println!("k4 on decrypt: {:?}", k4);
+        // println!("k3 on decrypt: {:?}", k3);
+
+        let name_raw = decrypt(&k4, &self.name.0, &self.name.1)
             .expect("something went wrong with decrypting name");
         let name = String::from_utf8(name_raw).unwrap();
-        let age_raw = decrypt(&key, &self.age.0, &self.age.1)
+        let age_raw = decrypt(&k4, &self.age.0, &self.age.1)
             .expect("something went wrong with decrypting age");
-        // println!(
-        //     "age as proper array: {:?}",
-        //     age_raw
-        //         .as_slice()
-        //         .try_into()
-        //         .expect("Something went wrong with the sizing of age")
-        // );
         let age = u8::from_le_bytes(
             age_raw
                 .as_slice()
@@ -94,7 +116,7 @@ impl CryptDbRow {
                 .expect("Something went wrong with the sizing of age"),
         );
         // println!("formatted age: {:?}", age);
-        let salary_raw = decrypt(&key, &self.salary.0, &self.salary.1)
+        let salary_raw = decrypt(&k4, &self.salary.0, &self.salary.1)
             .expect("something went wrong with decrypting salary");
         let salary = u32::from_le_bytes(
             salary_raw
@@ -102,7 +124,14 @@ impl CryptDbRow {
                 .try_into()
                 .expect("something went wrong with the sizing of salary"),
         );
-        DbRow { name, age, salary }
+        DbRow {
+            name,
+            age,
+            salary,
+            // k3: generate_random_key(),
+            k3,
+            k4,
+        }
     }
 }
 
@@ -111,6 +140,8 @@ struct DbRow {
     name: String,
     age: u8,
     salary: u32,
+    k4: [u8; KEY_LEN],
+    k3: [u8; KEY_LEN],
 }
 
 impl DbRow {
@@ -119,6 +150,8 @@ impl DbRow {
             name: "".to_string(),
             age: 0,
             salary: 0,
+            k4: generate_random_key(),
+            k3: generate_random_key(),
         }
     }
     // Store in the following format:
@@ -131,17 +164,27 @@ impl DbRow {
         let mut new_key = [0u8; KEY_LEN];
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
 
-        let name = encrypt(&key, &self.name.clone().as_bytes());
+        // let k3 = encrypt(&key, &self.k3);
+        let new_k3 = generate_random_key();
+        let k3 = encrypt(&key, &new_k3);
+        let k4 = encrypt(&new_k3, &self.k4);
+        // println!("k4 on encrypt: {:?}", self.k4);
+        // println!("k3 on encrypt: {:?}", self.k3);
+        // println!("k3 on encrypt: {:?}", self.k3);
 
-        let age = encrypt(&key, &self.age.clone().to_le_bytes());
+        let name = encrypt(&self.k4, &self.name.clone().as_bytes());
 
-        let salary = encrypt(&key, &self.salary.clone().to_le_bytes());
+        let age = encrypt(&self.k4, &self.age.clone().to_le_bytes());
+
+        let salary = encrypt(&self.k4, &self.salary.clone().to_le_bytes());
 
         CryptDbRow {
             // (Vec<u8>, [u8; 24])
             name,
             age,
             salary,
+            k3,
+            k4,
         }
     }
 }
@@ -245,7 +288,7 @@ impl MasterKey {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct EncryptedDatabase {
     // data is a vec of the encrypted key from token, and encrypted db row pointers
     // data: HashMap<Vec<u8>, (Vec<u8>, [u8; 24])>, // (([u8;32], [u8;32]), HashMap<Vec<u8>, (Vec<u8>, [u8;24])>)
@@ -343,6 +386,9 @@ impl EncryptedDatabase {
         out
         // TODO:
         // find output thing
+    }
+    fn update_db() {
+        // this takes in an entry, and updates it to be a new one
     }
     // fn get_from_row_pointer(&self, row_pointer: DbRowPointer) -> DbRow {
     //     // This should always be able to find it
