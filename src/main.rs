@@ -32,25 +32,44 @@ fn main() {
     let (db_row_map, inverted_index) = create_inverted_index(dummy_db);
     // println!("inverted_index: {:?}\n", inverted_index.clone());
     // println!("db_row_map: {:?}\n", db_row_map.clone());
-    let (master_key, encrypted_database) = setup_db(db_row_map, inverted_index);
+    let (master_key, mut encrypted_database) = setup_db(db_row_map, inverted_index);
+
+    for _ in 0..2 {
+        let keyword = DbKeyword::new("name", "Bob");
+        let search_token = master_key.derive_token(keyword.clone());
+        let tmpdb = encrypted_database.clone();
+        let (crypted_db_rows, db_pointers, db_keys) = tmpdb.query_start(search_token);
+        encrypted_database
+            .query_finish(DbRowPointer::refresh_pointers(db_pointers.clone()), db_keys);
+        let decrypted_db_rows = CryptDbRow::decrypt_vec(
+            crypted_db_rows,
+            master_key.data_encryption_key,
+            keyword.clone(),
+        );
+        println!("db_rows: {:?}", decrypted_db_rows);
+        println!("db_pointers: {:?}", db_pointers.clone());
+    }
+    // println!("query result: {:?}", db_query_result);
     // println!("encrypted_database: {:?}\n", encrypted_database);
     // IF THIS DOESN'T WORK, CHECK THE CAPITALIZATION OF THE QUERY
     // for name in NAMES {
-    let mut databases = vec![encrypted_database.clone()];
-    for i in 1..5 {
+    // let databases = vec![encrypted_database.clone()];
+    /*
+    for i in 1..2 {
         let name = "Bob";
         let keyword = DbKeyword::new("name", name);
         let search_token = master_key.derive_token(keyword.clone());
         println!("search_token: {:?}\n", search_token.clone());
-        let encrypted_query_response = encrypted_database.query_for_pointers(search_token);
-        let query_response = CryptDbRow::decrypt_vec(
-            encrypted_query_response.clone(),
+        let (encrypted_rows, row_pointers) = encrypted_database.query_for_pointers(search_token);
+        println!("response: {:?}", encrypted_rows);
+        let decrypted_rows = CryptDbRow::decrypt_vec(
+            encrypted_rows.clone(),
             master_key.data_encryption_key,
             keyword,
         );
-        // encrypted_database.update(DbRow::update_db(query_response));
+        encrypted_database.update_db(encrypted_rows, row_pointers);
 
-        println!("{:?}\n===", query_response);
+        println!("{:?}\n===", decrypted_rows);
         // println!("{:?}\n===", encrypted_database);
         databases.push(encrypted_database.clone());
         println!(
@@ -58,8 +77,8 @@ fn main() {
             databases[i].data == databases[i - 1].data,
             databases[i].row_map == databases[i - 1].row_map
         );
-    }
-    println!("databases:\n\n{:?}", databases);
+    } */
+    // println!("databases:\n\n{:?}", databases);
 
     // println!("{:?}", encrypted_database);
 }
@@ -165,7 +184,13 @@ impl DbRow {
         new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
 
         // let k3 = encrypt(&key, &self.k3);
-        let new_k3 = generate_random_key();
+        // check for deletions
+        let new_k3 = if self.k3 == [0u8; KEY_LEN] {
+            self.k3
+        } else {
+            generate_random_key()
+        };
+        // generate_random_key();
         let k3 = encrypt(&key, &new_k3);
         let k4 = encrypt(&new_k3, &self.k4);
         // println!("k4 on encrypt: {:?}", self.k4);
@@ -225,6 +250,9 @@ impl DbRowPointer {
                 .map(|_| rng.sample(Alphanumeric) as char)
                 .collect(),
         }
+    }
+    fn refresh_pointers(pointers: Vec<&DbRowPointer>) -> Vec<&DbRowPointer> {
+        pointers
     }
     // fn new_blank() -> DbRowPointer {
     //     DbRowPointer { id: String::new() }
@@ -288,23 +316,91 @@ impl MasterKey {
     }
 }
 
+struct SdaEncryptedDatabase {
+    static_dbs: Vec<StaticEncryptedDatabase>,
+}
+#[derive(Clone)]
+struct DelEncryptedDatabase {
+    static_db: StaticEncryptedDatabase,
+}
+impl DelEncryptedDatabase {
+    fn new() -> DelEncryptedDatabase {
+        let new_static_db = StaticEncryptedDatabase::new();
+        DelEncryptedDatabase {
+            static_db: new_static_db,
+        }
+    }
+    fn add_inverted_index(
+        &mut self,
+        master_key: &MasterKey,
+        inverted_index: HashMap<DbKeyword, Vec<DbRowPointer>>,
+        db_row_map: HashMap<DbRowPointer, DbRow>,
+    ) {
+        //
+        self.static_db
+            .add_inverted_index(&master_key, inverted_index, db_row_map);
+    }
+    fn query_start(
+        &self,
+        token: [u8; KEY_LEN],
+    ) -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>, Vec<Vec<u8>>) {
+        // let local_db = self.static_db.clone();
+        let (db_rows, row_pointers, db_keys) = self.static_db.query_for_pointers(token);
+        (db_rows, row_pointers, db_keys)
+        // let (encrypted_rows, row_pointers) = encrypted_database.query_for_pointers(search_token);
+        // println!("response: {:?}", encrypted_rows);
+        // let decrypted_rows = CryptDbRow::decrypt_vec(
+        //     encrypted_rows.clone(),
+        //     master_key.data_encryption_key,
+        //     keyword,
+        // );
+    }
+    fn query_finish(
+        &mut self,
+        // db_rows: Vec<&CryptDbRow>,
+        row_pointers: Vec<&DbRowPointer>,
+        row_keys: Vec<Vec<u8>>,
+    ) -> &mut DelEncryptedDatabase /* -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>) */ {
+        // This finishes the query, making it update the db
+        // row_keys determine which rows to re-encrypt
+        // row_pointers are the new encrypted pointers
+        for (index, row_key) in row_keys.iter().enumerate() {
+            // loop and update each entry
+            // check if the entry is in the thing
+            // self.static_db.row_map
+            if self.static_db.data.contains_key(row_key)
+            // then double check
+            // && self.static_db.data.contains_key(db_rows[index])
+            {
+                // this could be replaced by a method in the static db
+                self.static_db
+                    .data
+                    .insert((*row_key).clone(), row_pointers[index].clone());
+                // self.static_db.data;
+            }
+        }
+        self
+    }
+    // database.add_inverted_index(&master_key, inverted_index, db_row_map);
+}
+
 #[derive(Debug, Clone)]
-struct EncryptedDatabase {
+struct StaticEncryptedDatabase {
     // data is a vec of the encrypted key from token, and encrypted db row pointers
     // data: HashMap<Vec<u8>, (Vec<u8>, [u8; 24])>, // (([u8;32], [u8;32]), HashMap<Vec<u8>, (Vec<u8>, [u8;24])>)
     data: HashMap<Vec<u8>, DbRowPointer>,
     row_map: HashMap<DbRowPointer, CryptDbRow>,
 }
 
-impl EncryptedDatabase {
-    fn new() -> EncryptedDatabase {
+impl StaticEncryptedDatabase {
+    fn new() -> StaticEncryptedDatabase {
         // let mut encrypted_database = EncryptedDatabase::new();
         let data = HashMap::new();
         let row_map = HashMap::new();
         // self.storage_key = storage_key;
         // self.data_encryption_key = data_encryption_key;
         // self.data = data;
-        EncryptedDatabase { data, row_map }
+        StaticEncryptedDatabase { data, row_map }
     }
 
     fn add_inverted_index(
@@ -351,8 +447,13 @@ impl EncryptedDatabase {
             }
         }
     }
-    fn query_for_pointers(&self, token: [u8; KEY_LEN]) -> Vec<&CryptDbRow> {
+    fn query_for_pointers(
+        &self,
+        token: [u8; KEY_LEN],
+    ) -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>, Vec<Vec<u8>>) {
         let mut out = Vec::new();
+        let mut out_pointers = Vec::new();
+        let mut out_keys = Vec::new();
         let mut counter = 0;
         'counter_loop: loop {
             // TODO: make this detect when there are no more elements in the db entry
@@ -360,13 +461,15 @@ impl EncryptedDatabase {
             let key = derive_key_counter(&token, counter);
             // println!("{:?}\n{:?}", key, self.data.get(&key));
             match self.data.get(&key) {
-                Some(x) => {
+                Some(row_pointer) => {
                     // add it to the output
-                    // get from row pointer expects a row pointer
+                    // get from row pointer erow_pointerpects a row pointer
                     //
-                    match self.row_map.get(x) {
+                    match self.row_map.get(row_pointer) {
                         Some(db_row) => {
                             out.push(db_row);
+                            out_pointers.push(row_pointer);
+                            out_keys.push(key);
                         }
                         None => {
                             // println!("breaking in innermost loop, counter: {}", counter);
@@ -383,12 +486,25 @@ impl EncryptedDatabase {
             counter = counter + 1;
             // out.push(self.data.get(&key));
         }
-        out
+        (out, out_pointers, out_keys)
         // TODO:
         // find output thing
     }
-    fn update_db() {
+    fn update_db(&mut self, new_rows: Vec<&CryptDbRow>, row_pointers: Vec<&DbRowPointer>) {
         // this takes in an entry, and updates it to be a new one
+        for (index, row_pointer) in row_pointers.iter().enumerate() {
+            // check if the pointer is in the map
+            if self.row_map.contains_key(row_pointer)
+                // if it is, then check if there's a difference in the crypt db row
+                && self.row_map.get(&row_pointer)
+                    .expect("Something went really wrong, since it couldn't find a row pointer it just found")
+                    != new_rows[index]
+            {
+                // something has changed, let's change it
+                self.row_map.insert((*row_pointer).clone(), new_rows[index].clone());
+            }
+            // do something
+        }
     }
     // fn get_from_row_pointer(&self, row_pointer: DbRowPointer) -> DbRow {
     //     // This should always be able to find it
@@ -450,11 +566,11 @@ fn create_inverted_index(
     (keyword_lookup, new_index)
 }
 
-fn setup_db(
+fn setup_static_db(
     db_row_map: HashMap<DbRowPointer, DbRow>,
     inverted_index: HashMap<DbKeyword, Vec<DbRowPointer>>,
-) -> (MasterKey, EncryptedDatabase) {
-    let mut encrypted_database = EncryptedDatabase::new();
+) -> (MasterKey, StaticEncryptedDatabase) {
+    let mut encrypted_database = StaticEncryptedDatabase::new();
     let master_key = MasterKey::new();
 
     encrypted_database.add_inverted_index(&master_key, inverted_index, db_row_map);
@@ -462,6 +578,16 @@ fn setup_db(
     (master_key, encrypted_database)
 
     // return ((k1,k2), T)
+}
+
+fn setup_db(
+    db_row_map: HashMap<DbRowPointer, DbRow>,
+    inverted_index: HashMap<DbKeyword, Vec<DbRowPointer>>,
+) -> (MasterKey, DelEncryptedDatabase) {
+    let master_key = MasterKey::new();
+    let mut database = DelEncryptedDatabase::new();
+    database.add_inverted_index(&master_key, inverted_index, db_row_map);
+    (master_key, database)
 }
 
 fn generate_random_key() -> [u8; KEY_LEN] {
