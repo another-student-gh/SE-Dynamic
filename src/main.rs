@@ -39,8 +39,13 @@ fn main() {
         let search_token = master_key.derive_token(keyword.clone());
         let tmpdb = encrypted_database.clone();
         let (crypted_db_rows, db_pointers, db_keys) = tmpdb.query_start(search_token);
-        encrypted_database
-            .query_finish(DbRowPointer::refresh_pointers(db_pointers.clone()), db_keys);
+        let mut refreshed_keys = crypted_db_rows.return_mutable();
+        CryptDbRow::refresh_keys(
+            &mut refreshed_keys,
+            master_key.data_encryption_key,
+            keyword.clone(),
+        );
+        encrypted_database.query_finish(refreshed_keys, db_pointers.clone());
         let decrypted_db_rows = CryptDbRow::decrypt_vec(
             crypted_db_rows,
             master_key.data_encryption_key,
@@ -152,6 +157,53 @@ impl CryptDbRow {
             k4,
         }
     }
+    fn refresh_keys(
+        rows: &mut Vec<&CryptDbRow>,
+        key: [u8; KEY_LEN],
+        keyword: DbKeyword,
+        // new_rows: &mut Vec<&CryptDbRow>,
+    ) {
+        // CryptDbRow::refresh_keys(crypted_db_rows.clone(), keyword),
+        // doing the identity for now
+        // let mut new_rows = Vec::new();
+        let mut index = 0;
+        loop {
+            // for (index, row) in (&mut rows).iter().enumerate() {
+            let mut row = rows[index];
+            // decrypt k3, random regenerate, re-encrypt
+            // also re-encrypt k4
+            let new_key_raw = derive_key_keyword(&key, keyword.clone());
+            let mut new_key = [0u8; KEY_LEN];
+            new_key.copy_from_slice(&new_key_raw[..KEY_LEN]);
+            // println!("decrypting: {:?}", self);
+
+            let k3_decrypted: [u8; KEY_LEN] = decrypt(&key, &row.k3.0, &row.k3.1)
+                .expect("something went wrong with decrypting name")
+                .try_into()
+                .expect("something went wrong converting k3 to an array");
+            let k4_decrypted: [u8; KEY_LEN] = decrypt(&k3_decrypted, &row.k4.0, &row.k4.1)
+                .expect("something went wrong with decrypting name")
+                .try_into()
+                .expect("something went wrong converting k4 to an array");
+            let new_k3 = generate_random_key();
+            let k3 = encrypt(&key, &new_k3);
+            let k4 = encrypt(&new_k3, &k4_decrypted);
+            let new_row = CryptDbRow {
+                name: row.name.clone(),
+                age: row.age.clone(),
+                salary: row.salary.clone(),
+                k4,
+                k3,
+            };
+            rows[index] = &new_row;
+            // row.k4 = k4.clone();
+            // row.k3 = k3.clone();
+            // new_rows.push(&new_row);
+            index = index + 1;
+        }
+
+        // new_rows
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -239,6 +291,8 @@ struct DbRowPointer {
     // this is essentially a UUID for each db row. It is random,
     // and changes if you re-encrypt
     id: String,
+    // we are putting the encryption key into the pointer, instead of the
+    // crypt db row, though we are keeping it encrypted
 }
 
 impl DbRowPointer {
@@ -250,9 +304,6 @@ impl DbRowPointer {
                 .map(|_| rng.sample(Alphanumeric) as char)
                 .collect(),
         }
-    }
-    fn refresh_pointers(pointers: Vec<&DbRowPointer>) -> Vec<&DbRowPointer> {
-        pointers
     }
     // fn new_blank() -> DbRowPointer {
     //     DbRowPointer { id: String::new() }
@@ -357,25 +408,25 @@ impl DelEncryptedDatabase {
     }
     fn query_finish(
         &mut self,
-        // db_rows: Vec<&CryptDbRow>,
+        db_rows: Vec<&CryptDbRow>,
         row_pointers: Vec<&DbRowPointer>,
-        row_keys: Vec<Vec<u8>>,
+        // row_keys: Vec<Vec<u8>>,
     ) -> &mut DelEncryptedDatabase /* -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>) */ {
         // This finishes the query, making it update the db
         // row_keys determine which rows to re-encrypt
         // row_pointers are the new encrypted pointers
-        for (index, row_key) in row_keys.iter().enumerate() {
+        for (index, row_pointer) in row_pointers.iter().enumerate() {
             // loop and update each entry
             // check if the entry is in the thing
             // self.static_db.row_map
-            if self.static_db.data.contains_key(row_key)
+            if self.static_db.row_map.contains_key(row_pointer)
             // then double check
-            // && self.static_db.data.contains_key(db_rows[index])
+            // && self.static_db.data.contains_pointer(db_rows[index])
             {
                 // this could be replaced by a method in the static db
                 self.static_db
-                    .data
-                    .insert((*row_key).clone(), row_pointers[index].clone());
+                    .row_map
+                    .insert((*row_pointer).clone(), db_rows[index].clone());
                 // self.static_db.data;
             }
         }
