@@ -23,10 +23,11 @@ const MAX_SALARY: u32 = 60_000;
 
 const KEY_LEN: usize = 32;
 const DB_ROW_POINTER_LEN: usize = 32;
+const DB_SIZE: usize = 10;
 
 fn main() {
     // TODO: Remove debug impl
-    let dummy_db = create_dummy_db(1);
+    let dummy_db = create_dummy_db(DB_SIZE);
     // println!("dummy_db: {:?}\n", dummy_db);
     // println!("{:?}", dummy_db.clone());
     let (db_row_map, inverted_index) = create_inverted_index(dummy_db);
@@ -34,16 +35,19 @@ fn main() {
     // println!("db_row_map: {:?}\n", db_row_map.clone());
     let (master_key, mut encrypted_database) = setup_db(db_row_map, inverted_index);
 
-    for _ in 0..2 {
+    for i in 0..DB_SIZE {
+        println!("=====");
         let keyword = DbKeyword::new("name", "Bob");
         let search_token = master_key.derive_token(keyword.clone());
         let tmpdb = encrypted_database.clone();
         let (crypted_db_rows, db_pointers, db_keys) = tmpdb.query_start(search_token);
-        let mut refreshed_keys = crypted_db_rows.return_mutable();
+        let mut refreshed_keys = crypted_db_rows.clone();
+        // println!("rows: {:?}", crypted_db_rows);
         CryptDbRow::refresh_keys(
             &mut refreshed_keys,
             master_key.data_encryption_key,
             keyword.clone(),
+            vec![i],
         );
         encrypted_database.query_finish(refreshed_keys, db_pointers.clone());
         let decrypted_db_rows = CryptDbRow::decrypt_vec(
@@ -51,39 +55,11 @@ fn main() {
             master_key.data_encryption_key,
             keyword.clone(),
         );
-        println!("db_rows: {:?}", decrypted_db_rows);
-        println!("db_pointers: {:?}", db_pointers.clone());
+        // println!("db_rows: {:?}", decrypted_db_rows);
+        // println!("db_pointers: {:?}", db_pointers.clone());
     }
     // println!("query result: {:?}", db_query_result);
     // println!("encrypted_database: {:?}\n", encrypted_database);
-    // IF THIS DOESN'T WORK, CHECK THE CAPITALIZATION OF THE QUERY
-    // for name in NAMES {
-    // let databases = vec![encrypted_database.clone()];
-    /*
-    for i in 1..2 {
-        let name = "Bob";
-        let keyword = DbKeyword::new("name", name);
-        let search_token = master_key.derive_token(keyword.clone());
-        println!("search_token: {:?}\n", search_token.clone());
-        let (encrypted_rows, row_pointers) = encrypted_database.query_for_pointers(search_token);
-        println!("response: {:?}", encrypted_rows);
-        let decrypted_rows = CryptDbRow::decrypt_vec(
-            encrypted_rows.clone(),
-            master_key.data_encryption_key,
-            keyword,
-        );
-        encrypted_database.update_db(encrypted_rows, row_pointers);
-
-        println!("{:?}\n===", decrypted_rows);
-        // println!("{:?}\n===", encrypted_database);
-        databases.push(encrypted_database.clone());
-        println!(
-            "equal: data: {}\trow_map: {}",
-            databases[i].data == databases[i - 1].data,
-            databases[i].row_map == databases[i - 1].row_map
-        );
-    } */
-    // println!("databases:\n\n{:?}", databases);
 
     // println!("{:?}", encrypted_database);
 }
@@ -99,7 +75,7 @@ struct CryptDbRow {
 
 impl CryptDbRow {
     fn decrypt_vec(
-        encrypted_vec: Vec<&CryptDbRow>,
+        encrypted_vec: Vec<CryptDbRow>,
         key: [u8; KEY_LEN],
         keyword: DbKeyword,
     ) -> Vec<DbRow> {
@@ -121,55 +97,65 @@ impl CryptDbRow {
             .expect("something went wrong with decrypting name")
             .try_into()
             .expect("something went wrong converting k3 to an array");
-        let k4: [u8; KEY_LEN] = decrypt(&k3, &self.k4.0, &self.k4.1)
-            .expect("something went wrong with decrypting name")
-            .try_into()
-            .expect("something went wrong converting k4 to an array");
+        if k3 != [0u8; KEY_LEN] {
+            // k3 is empty, data is deleted
+            let k4 = decrypt(&k3, &self.k4.0, &self.k4.1)
+                .expect("something went wrong with decrypting name")
+                .try_into()
+                .expect("something went wrong converting k4 to an array");
+            let name_raw = decrypt(&k4, &self.name.0, &self.name.1)
+                .expect("something went wrong with decrypting name");
+            let name = String::from_utf8(name_raw).unwrap();
+            let age_raw = decrypt(&k4, &self.age.0, &self.age.1)
+                .expect("something went wrong with decrypting age");
+            let age = u8::from_le_bytes(
+                age_raw
+                    .as_slice()
+                    .try_into()
+                    .expect("Something went wrong with the sizing of age"),
+            );
+            let salary_raw = decrypt(&k4, &self.salary.0, &self.salary.1)
+                .expect("something went wrong with decrypting salary");
+            let salary = u32::from_le_bytes(
+                salary_raw
+                    .as_slice()
+                    .try_into()
+                    .expect("something went wrong with the sizing of salary"),
+            );
+            DbRow {
+                name,
+                age,
+                salary,
+                // k3: generate_random_key(),
+                k3,
+                k4,
+            }
+        } else {
+            // println!("creating new db row");
+            DbRow::new()
+        }
         // println!("k4 on decrypt: {:?}", k4);
         // println!("k3 on decrypt: {:?}", k3);
 
-        let name_raw = decrypt(&k4, &self.name.0, &self.name.1)
-            .expect("something went wrong with decrypting name");
-        let name = String::from_utf8(name_raw).unwrap();
-        let age_raw = decrypt(&k4, &self.age.0, &self.age.1)
-            .expect("something went wrong with decrypting age");
-        let age = u8::from_le_bytes(
-            age_raw
-                .as_slice()
-                .try_into()
-                .expect("Something went wrong with the sizing of age"),
-        );
         // println!("formatted age: {:?}", age);
-        let salary_raw = decrypt(&k4, &self.salary.0, &self.salary.1)
-            .expect("something went wrong with decrypting salary");
-        let salary = u32::from_le_bytes(
-            salary_raw
-                .as_slice()
-                .try_into()
-                .expect("something went wrong with the sizing of salary"),
-        );
-        DbRow {
-            name,
-            age,
-            salary,
-            // k3: generate_random_key(),
-            k3,
-            k4,
-        }
     }
     fn refresh_keys(
-        rows: &mut Vec<&CryptDbRow>,
+        rows: &mut Vec<CryptDbRow>,
         key: [u8; KEY_LEN],
         keyword: DbKeyword,
-        // new_rows: &mut Vec<&CryptDbRow>,
+        to_delete: Vec<usize>,
+        // new_rows: &mut Vec<CryptDbRow>,
     ) {
         // CryptDbRow::refresh_keys(crypted_db_rows.clone(), keyword),
         // doing the identity for now
         // let mut new_rows = Vec::new();
         let mut index = 0;
         loop {
-            // for (index, row) in (&mut rows).iter().enumerate() {
-            let mut row = rows[index];
+            if index >= rows.len() {
+                break;
+            }
+            // for (index, row) in &mut rows.iter().enumerate() {
+            let mut row = &mut rows[index];
             // decrypt k3, random regenerate, re-encrypt
             // also re-encrypt k4
             let new_key_raw = derive_key_keyword(&key, keyword.clone());
@@ -181,21 +167,33 @@ impl CryptDbRow {
                 .expect("something went wrong with decrypting name")
                 .try_into()
                 .expect("something went wrong converting k3 to an array");
-            let k4_decrypted: [u8; KEY_LEN] = decrypt(&k3_decrypted, &row.k4.0, &row.k4.1)
-                .expect("something went wrong with decrypting name")
-                .try_into()
-                .expect("something went wrong converting k4 to an array");
-            let new_k3 = generate_random_key();
-            let k3 = encrypt(&key, &new_k3);
-            let k4 = encrypt(&new_k3, &k4_decrypted);
-            let new_row = CryptDbRow {
-                name: row.name.clone(),
-                age: row.age.clone(),
-                salary: row.salary.clone(),
-                k4,
-                k3,
+            let k4_decrypted: [u8; KEY_LEN] = if (k3_decrypted == [0u8; KEY_LEN]) {
+                [0u8; KEY_LEN]
+            } else {
+                decrypt(&k3_decrypted, &row.k4.0, &row.k4.1)
+                    .expect("something went wrong with decrypting name")
+                    .try_into()
+                    .expect("something went wrong converting k4 to an array")
             };
-            rows[index] = &new_row;
+            let new_k3 = generate_random_key();
+            let is_deleted = (k3_decrypted == [0u8; KEY_LEN]) || to_delete.contains(&index);
+            // println!(
+            //     "Is deleted: {}, \ndecrypted: {:?}, \nto_delete: {:?}",
+            //     is_deleted, k3_decrypted, to_delete
+            // );
+            // println!("Is deleted: {}", is_deleted);
+            let k3 = encrypt(&key, &(if is_deleted { [0u8; KEY_LEN] } else { new_k3 }));
+            let k4 = encrypt(&new_k3, &k4_decrypted);
+            row.k3 = k3;
+            row.k4 = k4;
+            // let new_row = CryptDbRow {
+            //     name: row.name.clone(),
+            //     age: row.age.clone(),
+            //     salary: row.salary.clone(),
+            //     k4,
+            //     k3,
+            // };
+            // rows[index] = new_row;
             // row.k4 = k4.clone();
             // row.k3 = k3.clone();
             // new_rows.push(&new_row);
@@ -394,7 +392,7 @@ impl DelEncryptedDatabase {
     fn query_start(
         &self,
         token: [u8; KEY_LEN],
-    ) -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>, Vec<Vec<u8>>) {
+    ) -> (Vec<CryptDbRow>, Vec<&DbRowPointer>, Vec<Vec<u8>>) {
         // let local_db = self.static_db.clone();
         let (db_rows, row_pointers, db_keys) = self.static_db.query_for_pointers(token);
         (db_rows, row_pointers, db_keys)
@@ -408,10 +406,10 @@ impl DelEncryptedDatabase {
     }
     fn query_finish(
         &mut self,
-        db_rows: Vec<&CryptDbRow>,
+        db_rows: Vec<CryptDbRow>,
         row_pointers: Vec<&DbRowPointer>,
         // row_keys: Vec<Vec<u8>>,
-    ) -> &mut DelEncryptedDatabase /* -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>) */ {
+    ) -> &mut DelEncryptedDatabase /* -> (Vec<CryptDbRow>, Vec<&DbRowPointer>) */ {
         // This finishes the query, making it update the db
         // row_keys determine which rows to re-encrypt
         // row_pointers are the new encrypted pointers
@@ -501,7 +499,7 @@ impl StaticEncryptedDatabase {
     fn query_for_pointers(
         &self,
         token: [u8; KEY_LEN],
-    ) -> (Vec<&CryptDbRow>, Vec<&DbRowPointer>, Vec<Vec<u8>>) {
+    ) -> (Vec<CryptDbRow>, Vec<&DbRowPointer>, Vec<Vec<u8>>) {
         let mut out = Vec::new();
         let mut out_pointers = Vec::new();
         let mut out_keys = Vec::new();
@@ -518,7 +516,7 @@ impl StaticEncryptedDatabase {
                     //
                     match self.row_map.get(row_pointer) {
                         Some(db_row) => {
-                            out.push(db_row);
+                            out.push(db_row.clone());
                             out_pointers.push(row_pointer);
                             out_keys.push(key);
                         }
@@ -541,13 +539,13 @@ impl StaticEncryptedDatabase {
         // TODO:
         // find output thing
     }
-    fn update_db(&mut self, new_rows: Vec<&CryptDbRow>, row_pointers: Vec<&DbRowPointer>) {
+    fn update_db(&mut self, new_rows: Vec<CryptDbRow>, row_pointers: Vec<&DbRowPointer>) {
         // this takes in an entry, and updates it to be a new one
         for (index, row_pointer) in row_pointers.iter().enumerate() {
             // check if the pointer is in the map
             if self.row_map.contains_key(row_pointer)
                 // if it is, then check if there's a difference in the crypt db row
-                && self.row_map.get(&row_pointer)
+                && *self.row_map.get(&row_pointer)
                     .expect("Something went really wrong, since it couldn't find a row pointer it just found")
                     != new_rows[index]
             {
