@@ -186,17 +186,6 @@ impl CryptDbRow {
             let k4 = encrypt(&new_k3, &k4_decrypted);
             row.k3 = k3;
             row.k4 = k4;
-            // let new_row = CryptDbRow {
-            //     name: row.name.clone(),
-            //     age: row.age.clone(),
-            //     salary: row.salary.clone(),
-            //     k4,
-            //     k3,
-            // };
-            // rows[index] = new_row;
-            // row.k4 = k4.clone();
-            // row.k3 = k3.clone();
-            // new_rows.push(&new_row);
             index = index + 1;
         }
 
@@ -567,8 +556,8 @@ fn create_dummy_db(db_size: usize) -> Vec<DbRow> {
     let mut rng = rand::rng();
     for _ in 0..db_size {
         let mut new_entry = DbRow::new();
-        // new_entry.name = NAMES.choose(&mut rand::rng()).unwrap().to_string();
-        new_entry.name = "Bob".to_string();
+        new_entry.name = NAMES.choose(&mut rand::rng()).unwrap().to_string();
+        // new_entry.name = "Bob".to_string();
         new_entry.age = rng.random_range(MIN_AGE..MAX_AGE);
         new_entry.salary = rng.random_range(MIN_SALARY..MAX_SALARY);
         new_db.push(new_entry)
