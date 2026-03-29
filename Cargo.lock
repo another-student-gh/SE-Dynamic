@@ -120,6 +120,7 @@ name = "cse108"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "execution-time",
  "rand",
  "ring",
 ]
@@ -129,6 +130,12 @@ name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
+
+[[package]]
+name = "execution-time"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71bf1ad5b4addcce54ac7bc818c8ebb1bdedac41c5dd01cef0bf9a86b655ffdc"
 
 [[package]]
 name = "find-msvc-tools"

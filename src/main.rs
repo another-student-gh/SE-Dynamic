@@ -2,7 +2,10 @@ use chacha20poly1305::{
     Key, XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit},
 };
+use execution_time::ExecutionTime;
 use rand::seq::IndexedRandom;
+// use std::thread;
+// use std::time::Duration;
 
 // use rand::seq::IndexedRandom;
 use rand::{RngExt, distr::Alphanumeric};
@@ -23,10 +26,14 @@ const MAX_SALARY: u32 = 60_000;
 
 const KEY_LEN: usize = 32;
 const DB_ROW_POINTER_LEN: usize = 32;
-const DB_SIZE: usize = 10;
+const DB_SIZE: usize = 8192;
 
 fn main() {
     // TODO: Remove debug impl
+    let db_create_timer = ExecutionTime::start();
+    // let mut time_per;
+    let scale_factor = 5;
+    let benchmark_amount = DB_SIZE;
     let dummy_db = create_dummy_db(DB_SIZE);
     // println!("dummy_db: {:?}\n", dummy_db);
     // println!("{:?}", dummy_db.clone());
@@ -34,30 +41,53 @@ fn main() {
     // println!("inverted_index: {:?}\n", inverted_index.clone());
     // println!("db_row_map: {:?}\n", db_row_map.clone());
     let (master_key, mut encrypted_database) = setup_db(db_row_map, inverted_index);
+    let time_to_create_db = db_create_timer.get_elapsed_time();
+    println!("It took {} to create the database", time_to_create_db);
+    let mut cur_mask: Vec<usize> = (0..DB_SIZE).collect();
 
-    for i in 0..DB_SIZE {
-        println!("=====");
+    let db_benchmark_timer = ExecutionTime::start();
+    for i in 0..benchmark_amount {
+        println!("=====\t{}", i);
+        if i % scale_factor == 0 {
+            // cur_mask.push(i / scale_factor);
+        }
+        let individual_wipe_timer = ExecutionTime::start();
         let keyword = DbKeyword::new("name", "Bob");
         let search_token = master_key.derive_token(keyword.clone());
         let tmpdb = encrypted_database.clone();
-        let (crypted_db_rows, db_pointers, db_keys) = tmpdb.query_start(search_token);
+        let (crypted_db_rows, db_pointers, _) = tmpdb.query_start(search_token);
         let mut refreshed_keys = crypted_db_rows.clone();
         // println!("rows: {:?}", crypted_db_rows);
         CryptDbRow::refresh_keys(
             &mut refreshed_keys,
             master_key.data_encryption_key,
             keyword.clone(),
-            vec![i],
+            cur_mask.clone(),
         );
         encrypted_database.query_finish(refreshed_keys, db_pointers.clone());
-        let decrypted_db_rows = CryptDbRow::decrypt_vec(
+        let time_for_individual_wipe = individual_wipe_timer.get_elapsed_time();
+        // time_per = time_per + individual_wipe_timer.get_duration();
+        println!(
+            "It took {} to clear one entry in the db",
+            time_for_individual_wipe
+        );
+        let decryption_timer = ExecutionTime::start();
+        let _ = CryptDbRow::decrypt_vec(
             crypted_db_rows,
             master_key.data_encryption_key,
             keyword.clone(),
         );
+        let decryption_time = decryption_timer.get_elapsed_time();
+        println!("It took {} to decrypt the query", decryption_time);
         // println!("db_rows: {:?}", decrypted_db_rows);
         // println!("db_pointers: {:?}", db_pointers.clone());
     }
+    let total_time = db_benchmark_timer.get_elapsed_time();
+    println!(
+        "It took {} to benchmark",
+        total_time,
+        // time_per / benchmark_amount
+    );
     // println!("query result: {:?}", db_query_result);
     // println!("encrypted_database: {:?}\n", encrypted_database);
 
@@ -155,7 +185,7 @@ impl CryptDbRow {
                 break;
             }
             // for (index, row) in &mut rows.iter().enumerate() {
-            let mut row = &mut rows[index];
+            let row = &mut rows[index];
             // decrypt k3, random regenerate, re-encrypt
             // also re-encrypt k4
             let new_key_raw = derive_key_keyword(&key, keyword.clone());
@@ -167,7 +197,7 @@ impl CryptDbRow {
                 .expect("something went wrong with decrypting name")
                 .try_into()
                 .expect("something went wrong converting k3 to an array");
-            let k4_decrypted: [u8; KEY_LEN] = if (k3_decrypted == [0u8; KEY_LEN]) {
+            let k4_decrypted: [u8; KEY_LEN] = if k3_decrypted == [0u8; KEY_LEN] {
                 [0u8; KEY_LEN]
             } else {
                 decrypt(&k3_decrypted, &row.k4.0, &row.k4.1)
@@ -354,9 +384,6 @@ impl MasterKey {
     }
 }
 
-struct SdaEncryptedDatabase {
-    static_dbs: Vec<StaticEncryptedDatabase>,
-}
 #[derive(Clone)]
 struct DelEncryptedDatabase {
     static_db: StaticEncryptedDatabase,
@@ -528,7 +555,7 @@ impl StaticEncryptedDatabase {
         // TODO:
         // find output thing
     }
-    fn update_db(&mut self, new_rows: Vec<CryptDbRow>, row_pointers: Vec<&DbRowPointer>) {
+    /* fn update_db(&mut self, new_rows: Vec<CryptDbRow>, row_pointers: Vec<&DbRowPointer>) {
         // this takes in an entry, and updates it to be a new one
         for (index, row_pointer) in row_pointers.iter().enumerate() {
             // check if the pointer is in the map
@@ -543,7 +570,7 @@ impl StaticEncryptedDatabase {
             }
             // do something
         }
-    }
+    } */
     // fn get_from_row_pointer(&self, row_pointer: DbRowPointer) -> DbRow {
     //     // This should always be able to find it
     //     self.row_map.get(&row_pointer).unwrap().clone()
@@ -604,7 +631,7 @@ fn create_inverted_index(
     (keyword_lookup, new_index)
 }
 
-fn setup_static_db(
+/* fn setup_static_db(
     db_row_map: HashMap<DbRowPointer, DbRow>,
     inverted_index: HashMap<DbKeyword, Vec<DbRowPointer>>,
 ) -> (MasterKey, StaticEncryptedDatabase) {
@@ -616,7 +643,7 @@ fn setup_static_db(
     (master_key, encrypted_database)
 
     // return ((k1,k2), T)
-}
+} */
 
 fn setup_db(
     db_row_map: HashMap<DbRowPointer, DbRow>,

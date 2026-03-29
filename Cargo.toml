@@ -7,6 +7,7 @@ edition = "2024"
 ring = "0.17"
 chacha20poly1305 = "0.10"
 rand = "0.10.0"
+execution-time = "0.3.1"
 # rand = { version = "0.10.0", features = ["os_rng"] }
 # rand_core = "0.10.0"
 # hkdf = "0.12"
